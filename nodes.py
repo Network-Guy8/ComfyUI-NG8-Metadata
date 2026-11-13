@@ -389,10 +389,24 @@ class NG8TagVHSVideo:
                                        capture_output=True, text=True, timeout=60)
                 if check.returncode != 0 or creator not in check.stdout:
                     raise RuntimeError(f'NG8 could not verify creator metadata on {source}: {check.stderr or check.stdout}')
-                os.replace(staged, source)
+                # Retry replacement if Windows temporarily locks the MP4.
+                import time
+                for attempt in range(10):
+                    try:
+                        os.replace(staged, source)
+                        break
+                    except PermissionError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(1.5)
                 results.append(str(source))
             finally:
-                staged.unlink(missing_ok=True)
+                # Preserve verified tagged video if replacement failed.
+                if staged.exists():
+                    if 'check' in locals() and check.returncode == 0 and creator in check.stdout:
+                        print(f"[NG8 Metadata] Preserved tagged video: {staged}")
+                    else:
+                        staged.unlink(missing_ok=True)
         return ('\n'.join(results),)
 
 NODE_CLASS_MAPPINGS['NG8TagVHSVideo'] = NG8TagVHSVideo
