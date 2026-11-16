@@ -1,4 +1,4 @@
-## NG8 Metadata v0.17.1 Beta — Image & Video Previews
+## NG8 Metadata v0.17.2 Beta — Image & Video Previews
 
 The first public beta release of **ComfyUI-NG8-Metadata**, a collection of custom nodes for saving images and videos with embedded creator metadata.
 
@@ -16,7 +16,15 @@ Designed for AI content creators who want to preserve attribution information in
 - **No Video Re-encoding for Metadata Updates** — Preserve the original video quality.
 - **Creator Attribution** — Support for creator names, copyright information, and other metadata fields.
 
-### What's New in v0.17.1
+### What's New in v0.17.2
+
+- Fixed Windows MP4 file-lock handling in NG8 Tag VHS Video.
+- Added automatic retries when Windows temporarily locks an MP4 during file replacement.
+- Retries up to 10 times, waiting 1.5 seconds between attempts.
+- Preserves the verified, metadata-tagged temporary MP4 if final replacement fails, preventing loss of the tagged output.
+- No changes to existing node inputs, outputs, or workflow compatibility.
+
+### Previously Added in v0.17.1
 
 - Added native image thumbnail previews to NG8 Save Image.
 - Preserved existing image metadata and output functionality.
@@ -41,4 +49,4 @@ This is a public beta release. Feedback, bug reports, and feature suggestions ar
 
 **Created by @Network_Guy8 (NG8)**
 
-*Version 0.17.1 Beta — October 2026*
+*Version 0.17.2 Beta — November 2026*
