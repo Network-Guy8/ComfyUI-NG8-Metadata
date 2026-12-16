@@ -272,14 +272,14 @@ class NG8SaveVideo:
             'creator': ('STRING', {'default': TAG}),
             'copyright': ('STRING', {'default': '© 2026 @Network_Guy8'}),
             'description': ('STRING', {'default': 'AI-generated video'}),
-        }}
+        }, 'optional': {'crf': ('INT', {'default': 10, 'min': 0, 'max': 51, 'step': 1})}}
     RETURN_TYPES = ('VIDEO', 'STRING')
     RETURN_NAMES = ('video', 'saved_path')
     FUNCTION = 'save'
     OUTPUT_NODE = True
     CATEGORY = 'NG8/Metadata'
 
-    def save(self, video, filename_prefix, format, codec, creator, copyright, description):
+    def save(self, video, filename_prefix, format, codec, creator, copyright, description, crf=None):
         # Native ComfyUI VIDEO API: Create Video -> VIDEO -> save_to.
         # Saving raw frames encodes once; metadata stamping never re-encodes.
         from comfy_api.latest import Types
@@ -299,7 +299,7 @@ class NG8SaveVideo:
             raise FileExistsError(f'Refusing to overwrite existing video: {path}')
         try:
             video.save_to(str(path), format=Types.VideoContainer(chosen_format),
-                          codec=Types.VideoCodec(codec), metadata=None)
+                          codec=Types.VideoCodec(codec), metadata=None, crf=crf)
             stamp(path, creator, copyright, description)
         except Exception:
             path.unlink(missing_ok=True)
