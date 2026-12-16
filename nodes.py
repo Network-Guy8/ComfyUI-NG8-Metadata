@@ -4,13 +4,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-import urllib.request
-import urllib.parse
-import html
-import zipfile
-import threading
-import logging
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import numpy as np
 from PIL import Image, PngImagePlugin
 import folder_paths
@@ -18,93 +12,61 @@ import folder_paths
 ROOT = Path(__file__).resolve().parent
 TAG = '@Network_Guy8'
 
-_download_lock = threading.Lock()
+VIDEO_EXTENSIONS = {'.mp4', '.mov', '.m4v', '.3gp'}
+
+
+def media_path(value, *, output_only=False):
+    """Resolve links and validate before opening, copying, or tagging media."""
+    output = Path(folder_paths.get_output_directory()).absolute()
+    roots = [output]
+    if not output_only:
+        roots.append(Path(folder_paths.get_temp_directory()).absolute())
+    allowed = {root.resolve() for root in roots}
+    path = Path(value)
+    win = PureWindowsPath(value)
+    if (win.drive.startswith('\\\\') or (win.drive and not path.is_absolute())
+            or '..' in win.parts or ':' in str(value)[len(win.drive):]):
+        raise ValueError('Unsupported media path')
+    candidate = (output / path) if not path.is_absolute() else path
+    if not any(candidate.is_relative_to(root) for root in allowed.union(roots)):
+        raise ValueError('Media must be inside the ComfyUI output or temp directory')
+    resolved = candidate.resolve()
+    if not any(resolved.is_relative_to(root) for root in allowed):
+        raise ValueError('Media link leaves the allowed directory')
+    return resolved
+
 
 def exiftool():
-    """Install a pinned, SHA256-verified Windows ExifTool release on first use.
+    """Use the existing portable installation or a system executable."""
+    name = 'exiftool.exe' if os.name == 'nt' else 'exiftool'
+    local = ROOT / 'tools' / name
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local.resolve())
+    installed = shutil.which(name)
+    if installed and Path(installed).is_absolute():
+        return str(Path(installed).resolve())
+    raise RuntimeError('Install ExifTool from https://exiftool.org/ and add it to PATH '
+                       'or place it in this node’s tools folder. Restart ComfyUI.')
 
-    GitHub's release assets avoid SourceForge's HTML anti-bot/redirect responses.
-    This pinned mirror is a fallback for ExifTool's official SourceForge distribution.
-    """
-    local = ROOT / 'tools' / 'exiftool.exe'
-    def working():
-        if not local.is_file():
-            return False
-        try:
-            result = subprocess.run([str(local), '-ver'], capture_output=True, text=True, timeout=30)
-            return result.returncode == 0 and bool(result.stdout.strip())
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    if working():
-        return str(local)
-    with _download_lock:
-        if working():
-            return str(local)
-        if os.name != 'nt':
-            installed = shutil.which('exiftool')
-            if installed:
-                return installed
-            raise RuntimeError('Automatic portable ExifTool installation currently supports Windows only')
-        # Published release asset and SHA256 from TwelveOrg/ExifTool v13.29.
-        # Pinning the checksum avoids trusting mutable release-page content.
-        url = 'https://github.com/TwelveOrg/ExifTool/releases/download/v13.29/exiftool-13.29-win64.zip'
-        expected_sha256 = 'ae8e1fc95266aa5f2769e16cd940f88bf80fa408484ab10a8808895992e1cfb6'
-        logging.info('[NG8 Metadata] Downloading SHA256-verified portable ExifTool 13.29 from GitHub')
-        try:
-            with tempfile.TemporaryDirectory(prefix='ng8_exiftool_') as td:
-                td = Path(td)
-                archive = td / 'exiftool.zip'
-                req = urllib.request.Request(url, headers={'User-Agent': 'NG8-ComfyUI-Metadata/13', 'Accept': 'application/octet-stream'})
-                with urllib.request.urlopen(req, timeout=120) as response, archive.open('wb') as target:
-                    shutil.copyfileobj(response, target)
-                digest = __import__('hashlib').sha256(archive.read_bytes()).hexdigest()
-                if digest.lower() != expected_sha256:
-                    raise RuntimeError('Downloaded file SHA256 does not match the published release checksum; refusing to execute it')
-                if not zipfile.is_zipfile(archive):
-                    raise RuntimeError('Downloaded release asset is not a ZIP archive')
-                staging = td / 'staging'
-                staging.mkdir()
-                with zipfile.ZipFile(archive) as zf:
-                    names = zf.namelist()
-                    exe_entry = next((n for n in names if n.replace('\\','/').split('/')[-1].lower() in ('exiftool.exe','exiftool(-k).exe')), None)
-                    if not exe_entry:
-                        raise RuntimeError('Archive does not contain exiftool.exe')
-                    exe_parent = exe_entry.replace('\\','/').rsplit('/',1)[0]
-                    for name in names:
-                        normalized = name.replace('\\','/')
-                        if normalized.endswith('/'):
-                            continue
-                        segments = normalized.split('/')
-                        if 'exiftool_files' not in segments:
-                            continue
-                        i = segments.index('exiftool_files')
-                        rel = Path(*segments[i:])
-                        if '..' in rel.parts:
-                            raise RuntimeError('Unsafe archive path')
-                        dest = staging / rel
-                        dest.parent.mkdir(parents=True,exist_ok=True)
-                        with zf.open(name) as inp, dest.open('wb') as out:
-                            shutil.copyfileobj(inp,out)
-                    with zf.open(exe_entry) as inp, (staging / 'exiftool.exe').open('wb') as out:
-                        shutil.copyfileobj(inp,out)
-                if not (staging / 'exiftool_files').is_dir():
-                    raise RuntimeError('Archive is missing the required exiftool_files directory')
-                check = subprocess.run([str(staging / 'exiftool.exe'), '-ver'], capture_output=True, text=True, timeout=40)
-                if check.returncode != 0:
-                    raise RuntimeError('Extracted ExifTool failed version check: ' + check.stderr)
-                tools = ROOT / 'tools'
-                tools.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(staging / 'exiftool_files', tools / 'exiftool_files', dirs_exist_ok=True)
-                shutil.copy2(staging / 'exiftool.exe', local)
-                logging.info('[NG8 Metadata] ExifTool %s installed successfully', check.stdout.strip())
-                return str(local)
-        except Exception as exc:
-            raise RuntimeError('NG8 automatic ExifTool installation failed from verified GitHub release: ' + str(exc)) from exc
+
+def run_exiftool(path, *options, timeout=180):
+    target = media_path(path)
+    if not target.is_file():
+        raise FileNotFoundError('Expected a regular media file')
+    return subprocess.run(
+        [exiftool(), '-config', '', *options, '--', str(target)],
+        shell=False, capture_output=True, text=True, encoding='utf-8',
+        errors='replace', timeout=timeout)
+
 
 def stamp(path, creator, copyright_text, description):
     # ExifTool modifies metadata without decoding/re-encoding media.
-    cmd = [exiftool(), '-overwrite_original', '-m',
-           '-Artist=' + creator, '-Creator=' + creator,
+    def tag_text(value):
+        return value.replace('&', '&amp;').encode('ascii', 'xmlcharrefreplace').decode('ascii')
+
+    creator, copyright_text, description = map(tag_text, (creator, copyright_text, description))
+    cmd = ['-overwrite_original', '-m', '-charset', 'UTF8', '-E',
+           '-Artist=' + creator,
            '-Copyright=' + copyright_text,
            '-Description=' + description,
            '-XMP-dc:Creator=' + creator,
@@ -112,10 +74,9 @@ def stamp(path, creator, copyright_text, description):
            '-XMP-dc:Description=' + description,
            '-QuickTime:Artist=' + creator,
            '-QuickTime:Copyright=' + copyright_text,
-           '-QuickTime:Description=' + description,
-           str(path)]
+           '-QuickTime:Description=' + description]
     # Some tags are format-specific; unsupported tags can cause warnings.
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    result = run_exiftool(path, *cmd)
     if result.returncode != 0:
         raise RuntimeError(f'ExifTool failed for {path}: {result.stderr or result.stdout}')
 
@@ -137,7 +98,7 @@ class NG8SaveImage:
     OUTPUT_NODE = True
     CATEGORY = 'NG8/Metadata'
     def save(self, images, filename_prefix, creator, copyright, description, format, color, bit_depth, color_space, srgb):
-        outdir = Path(folder_paths.get_output_directory())
+        outdir = Path(folder_paths.get_output_directory()).resolve()
         prefix = re.sub(r'[^\w. -]', '_', filename_prefix).strip(' .') or 'NG8'
         fmt = format.upper()
         depth = int(bit_depth)
@@ -236,20 +197,20 @@ class NG8TagVideo:
     OUTPUT_NODE = True
     CATEGORY = 'NG8/Metadata'
     def tag(self, video_path, creator, copyright, description, suffix):
-        p = Path(video_path.strip().strip('"')).expanduser()
-        if not p.is_absolute(): p = Path(folder_paths.get_output_directory()) / p
-        p = p.resolve()
+        p = media_path(video_path.strip().strip('"'))
         if not p.is_file(): raise FileNotFoundError(f'Video does not exist: {p}')
-        if p.suffix.lower() not in {'.mp4', '.mov', '.m4v', '.3gp'}:
+        if p.suffix.lower() not in VIDEO_EXTENSIONS:
             raise ValueError('Supported video formats: MP4, MOV, M4V, 3GP')
         clean_suffix = re.sub(r'[^\w-]', '_', suffix) or '_NG8'
         target = p.with_name(p.stem + clean_suffix + p.suffix)
         n = 1
-        while target.exists():
+        while os.path.lexists(target):
             target = p.with_name(f'{p.stem}{clean_suffix}_{n}{p.suffix}')
             n += 1
-        shutil.copy2(p, target)
+        out = target.open('xb')
         try:
+            with out, p.open('rb') as source:
+                shutil.copyfileobj(source, out)
             stamp(target, creator, copyright, description)
         except Exception:
             target.unlink(missing_ok=True)
@@ -284,6 +245,9 @@ class NG8SaveVideo:
         # Saving raw frames encodes once; metadata stamping never re-encodes.
         from comfy_api.latest import Types
         width, height = video.get_dimensions()
+        if PureWindowsPath(filename_prefix).anchor:
+            raise ValueError('Use an output-relative video prefix')
+        media_path(filename_prefix, output_only=True)
         output_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory(), width, height)
         # Match native Save Video's format and codec choices. ExifTool can
@@ -292,10 +256,14 @@ class NG8SaveVideo:
         if chosen_format != 'mp4':
             raise ValueError('NG8 creator metadata currently supports MP4 only. Select mp4 or auto; MKV/WebM cannot be tagged reliably with ExifTool.')
         filename = f'{name}_{counter:05d}.{chosen_format}'
-        path = Path(output_dir) / filename
+        output_dir = media_path(output_dir, output_only=True)
+        path = output_dir / filename
+        if path.name != filename or PureWindowsPath(filename).name != filename:
+            raise ValueError('Invalid video filename')
+        media_path(path, output_only=True)
         # Check tool availability before spending time encoding.
         exiftool()
-        if path.exists():
+        if os.path.lexists(path):
             raise FileExistsError(f'Refusing to overwrite existing video: {path}')
         try:
             video.save_to(str(path), format=Types.VideoContainer(chosen_format),
@@ -347,48 +315,43 @@ class NG8TagVHSVideo:
         candidates = list(dict.fromkeys(flatten(filenames)))
         if not candidates:
             raise ValueError('VideoHelperSuite returned no filenames. Set Video Combine save_output=true.')
-        output_dir = Path(folder_paths.get_output_directory()).resolve()
-        temp_dir = Path(folder_paths.get_temp_directory()).resolve()
         source_paths = []
         for raw in candidates:
-            path = Path(raw).expanduser()
-            if not path.is_absolute():
-                # VHS normally returns absolute paths. Support output-relative
-                # paths without accidentally using the ComfyUI process cwd.
-                path = output_dir / path
-            path = path.resolve()
-            if path.suffix.lower() not in ('.mp4', '.mov', '.m4v', '.3gp'):
+            if Path(raw).suffix.lower() not in VIDEO_EXTENSIONS:
                 continue
+            path = media_path(raw)
             # VideoHelperSuite can report the base MP4 even when muxing audio
             # actually saved <stem>-audio.mp4. Prefer the audio-bearing final
             # file when present, and never guess unrelated files or directories.
             audio_path = path.with_name(path.stem + '-audio' + path.suffix)
-            if not path.stem.endswith('-audio') and audio_path.is_file():
-                path = audio_path.resolve()
+            if not path.stem.endswith('-audio') and media_path(audio_path).is_file():
+                path = media_path(audio_path)
             if not path.is_file():
                 raise FileNotFoundError(
                     f'VideoHelperSuite video does not exist: {path} '
                     f'(also checked {audio_path})')
-            if not (path.is_relative_to(output_dir) or path.is_relative_to(temp_dir)):
-                raise ValueError(f'Refusing to modify file outside ComfyUI output/temp: {path}')
+            if path.suffix.lower() not in VIDEO_EXTENSIONS:
+                raise ValueError('Unsupported video target')
             source_paths.append(path)
         if not source_paths:
             raise ValueError('No supported MP4/MOV video found in VideoHelperSuite Filenames. Select video/h264-mp4 and save_output=true.')
         # Stage metadata changes in a temporary file beside the original, then
         # atomically replace it. A failed metadata write leaves the original intact.
-        tool = exiftool()
+        exiftool()
         results = []
         for source in dict.fromkeys(source_paths):
             fd, staged_name = tempfile.mkstemp(prefix='.ng8_tag_', suffix=source.suffix, dir=str(source.parent))
             os.close(fd)
             staged = Path(staged_name)
+            verified = False
             try:
                 shutil.copy2(source, staged)
                 stamp(staged, creator, copyright, description)
-                check = subprocess.run([tool, '-s3', '-XMP-dc:Creator', '-QuickTime:Artist', str(staged)],
-                                       capture_output=True, text=True, timeout=60)
+                check = run_exiftool(staged, '-s3', '-XMP-dc:Creator',
+                                     '-QuickTime:Artist', timeout=60)
                 if check.returncode != 0 or creator not in check.stdout:
                     raise RuntimeError(f'NG8 could not verify creator metadata on {source}: {check.stderr or check.stdout}')
+                verified = True
                 # Retry replacement if Windows temporarily locks the MP4.
                 import time
                 for attempt in range(10):
@@ -403,7 +366,7 @@ class NG8TagVHSVideo:
             finally:
                 # Preserve verified tagged video if replacement failed.
                 if staged.exists():
-                    if 'check' in locals() and check.returncode == 0 and creator in check.stdout:
+                    if verified:
                         print(f"[NG8 Metadata] Preserved tagged video: {staged}")
                     else:
                         staged.unlink(missing_ok=True)

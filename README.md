@@ -1,4 +1,4 @@
-## NG8 Metadata v0.17.2 Beta — Image & Video Previews
+## NG8 Metadata v0.18.1 Beta — Image & Video Previews
 
 The first public beta release of **ComfyUI-NG8-Metadata**, a collection of custom nodes for saving images and videos with embedded creator metadata.
 
@@ -12,9 +12,13 @@ Designed for AI content creators who want to preserve attribution information in
 - **Native Video Saving** — Save videos directly from ComfyUI with embedded metadata.
 - **Responsive Video Preview** — Video previews automatically resize with the node while preserving the original aspect ratio.
 - **VideoHelperSuite (VHS) Support** — Add metadata to existing VHS-generated video files without re-encoding.
-- **Automatic ExifTool Installation** — Downloads and caches ExifTool when needed.
+- **ExifTool** - Install on PATH or keep tools/exiftool.exe and tools/exiftool_files. No downloads.
 - **No Video Re-encoding for Metadata Updates** — Preserve the original video quality.
 - **Creator Attribution** — Support for creator names, copyright information, and other metadata fields.
+
+### Changes in v0.18.1
+
+Use output-relative save prefixes. Only output and temp videos can be tagged. CRF defaults to 10.
 
 ### What's New in v0.17.2
 
@@ -49,4 +53,4 @@ This is a public beta release. Feedback, bug reports, and feature suggestions ar
 
 **Created by @Network_Guy8 (NG8)**
 
-*Version 0.17.2 Beta — November 2026*
+*Version 0.18.1 Beta — December 2026*
